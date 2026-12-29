@@ -40,6 +40,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(OTNS_BUILD_TESTS "Build OTNS v3 C++ unit and integration tests" ON)
+option(OTNS_BUILD_RFSIM "Build ot-rfsim v3 platform library and standalone CLI node binary" ON)
 option(OTNS_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(OTNS_WERROR "Treat compiler warnings as errors on OTNS targets" ON)
 
@@ -135,6 +136,8 @@ add_library(otns_core STATIC
     src/core/simulation.cpp
     src/core/topology.cpp
     src/core/wpan_dissector.cpp
+    src/nodes/rfsim_node.cpp
+    src/nodes/rfsim_server.cpp
 )
 target_include_directories(otns_core
     PUBLIC
@@ -150,7 +153,56 @@ target_link_libraries(otns_core
 )
 
 # -----------------------------------------------------------------------------
-# 4. Tests (CTest + doctest)
+# 4. ot-rfsim v3 External Node Platform Library & Standalone Binaries
+#    Built as a decoupled standalone CMake project (OT_PLATFORM=external) so
+#    root OTNS can link ot-nexus-platform without colliding with openthread-ftd.
+# -----------------------------------------------------------------------------
+if(OTNS_BUILD_RFSIM)
+    include(ExternalProject)
+
+    set(OTNS_RFSIM_BIN_DIR "${CMAKE_CURRENT_BINARY_DIR}/ot-rfsim")
+    set(OTNS_RFSIM_CLI_PATH "${OTNS_RFSIM_BIN_DIR}/ot-cli-ftd-rfsim${CMAKE_EXECUTABLE_SUFFIX}")
+    set(OTNS_RFSIM_RCP_PATH "${OTNS_RFSIM_BIN_DIR}/ot-rcp-rfsim${CMAKE_EXECUTABLE_SUFFIX}")
+    set(OTNS_MOCK_MATTER_PATH "${OTNS_RFSIM_BIN_DIR}/mock_matter_node${CMAKE_EXECUTABLE_SUFFIX}")
+
+    set(OTNS_RFSIM_BYPRODUCTS
+        "${OTNS_RFSIM_CLI_PATH}"
+        "${OTNS_RFSIM_RCP_PATH}"
+    )
+    if(OTNS_BUILD_TESTS)
+        list(APPEND OTNS_RFSIM_BYPRODUCTS "${OTNS_MOCK_MATTER_PATH}")
+    endif()
+
+    set(OTNS_RFSIM_CMAKE_ARGS
+        -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+        -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+        -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+        -DOT_DIR=${CMAKE_CURRENT_SOURCE_DIR}/openthread
+        -DOTNS_ENABLE_SANITIZERS=${OTNS_ENABLE_SANITIZERS}
+        -DOTNS_WERROR=${OTNS_WERROR}
+        -DOT_RFSIM_BUILD_MOCK_MATTER=${OTNS_BUILD_TESTS}
+    )
+
+    ExternalProject_Add(ot_rfsim_standalone
+        SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ot-rfsim"
+        BINARY_DIR "${OTNS_RFSIM_BIN_DIR}"
+        CMAKE_GENERATOR "${CMAKE_GENERATOR}"
+        CMAKE_ARGS ${OTNS_RFSIM_CMAKE_ARGS}
+        BUILD_ALWAYS TRUE
+        INSTALL_COMMAND ""
+        BUILD_BYPRODUCTS ${OTNS_RFSIM_BYPRODUCTS}
+        USES_TERMINAL_BUILD TRUE
+    )
+
+    add_custom_target(ot-cli-ftd-rfsim DEPENDS ot_rfsim_standalone)
+    add_custom_target(ot-rcp-rfsim DEPENDS ot_rfsim_standalone)
+    if(OTNS_BUILD_TESTS)
+        add_custom_target(mock_matter_node DEPENDS ot_rfsim_standalone)
+    endif()
+endif()
+
+# -----------------------------------------------------------------------------
+# 5. Tests (CTest + doctest)
 # -----------------------------------------------------------------------------
 if(OTNS_BUILD_TESTS)
     enable_testing()
@@ -175,6 +227,20 @@ if(OTNS_BUILD_TESTS)
     )
     target_link_libraries(test_core_features PRIVATE otns_core otns_doctest otns_build_options)
     add_test(NAME test_core_features COMMAND test_core_features)
+
+    if(OTNS_BUILD_RFSIM)
+        add_executable(test_rfsim_hybrid
+            tests/test_main.cpp
+            tests/test_rfsim_hybrid.cpp
+        )
+        target_link_libraries(test_rfsim_hybrid PRIVATE otns_core otns_doctest otns_build_options)
+        target_compile_definitions(test_rfsim_hybrid PRIVATE
+            OTNS_RFSIM_CLI_BIN="${OTNS_RFSIM_CLI_PATH}"
+            OTNS_MOCK_MATTER_BIN="${OTNS_MOCK_MATTER_PATH}"
+        )
+        add_dependencies(test_rfsim_hybrid ot_rfsim_standalone)
+        add_test(NAME test_rfsim_hybrid COMMAND test_rfsim_hybrid)
+    endif()
 
     add_executable(bench_scale
         tests/bench_scale.cpp
